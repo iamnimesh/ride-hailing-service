@@ -12,6 +12,7 @@ public record CreateDriverRequest(
 		@NotBlank String phone,
 		@NotNull CarType carType,
 		@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") Double latitude,
-		@NotNull @DecimalMin("-180.0") @DecimalMax("180.0") Double longitude
+		@NotNull @DecimalMin("-180.0") @DecimalMax("180.0") Double longitude,
+		@DecimalMin("0.0") @DecimalMax("5.0") Double rating
 ) {
 }

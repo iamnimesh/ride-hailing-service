@@ -21,7 +21,8 @@ public class DriverService {
 
 	@Transactional
 	public DriverResponse register(CreateDriverRequest request) {
-		Driver driver = new Driver(request.name(), request.phone());
+		double rating = request.rating() == null ? Driver.DEFAULT_RATING : request.rating();
+		Driver driver = new Driver(request.name(), request.phone(), rating);
 		Cab cab = new Cab(driver, request.carType(), request.latitude(), request.longitude());
 		driver.setCab(cab);
 		return DriverResponse.from(driverRepository.save(driver));

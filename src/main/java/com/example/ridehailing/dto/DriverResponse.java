@@ -7,6 +7,7 @@ public record DriverResponse(
 		String name,
 		String phone,
 		boolean available,
+		double rating,
 		CabResponse cab
 ) {
 
@@ -16,6 +17,7 @@ public record DriverResponse(
 				driver.getName(),
 				driver.getPhone(),
 				driver.isAvailable(),
+				driver.getRating(),
 				CabResponse.from(driver.getCab()));
 	}
 

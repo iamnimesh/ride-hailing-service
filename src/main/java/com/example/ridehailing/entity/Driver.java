@@ -13,6 +13,8 @@ import jakarta.persistence.Table;
 @Table(name = "drivers")
 public class Driver {
 
+	public static final double DEFAULT_RATING = 5.0;
+
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
@@ -26,6 +28,9 @@ public class Driver {
 	@Column(nullable = false)
 	private boolean available;
 
+	@Column(nullable = false)
+	private double rating = DEFAULT_RATING;
+
 	@OneToOne(mappedBy = "driver", cascade = CascadeType.ALL, orphanRemoval = true)
 	private Cab cab;
 
@@ -33,9 +38,14 @@ public class Driver {
 	}
 
 	public Driver(String name, String phone) {
+		this(name, phone, DEFAULT_RATING);
+	}
+
+	public Driver(String name, String phone, double rating) {
 		this.name = name;
 		this.phone = phone;
 		this.available = true;
+		this.rating = rating;
 	}
 
 	public Long getId() {
@@ -52,6 +62,10 @@ public class Driver {
 
 	public boolean isAvailable() {
 		return available;
+	}
+
+	public double getRating() {
+		return rating;
 	}
 
 	public void markUnavailable() {
