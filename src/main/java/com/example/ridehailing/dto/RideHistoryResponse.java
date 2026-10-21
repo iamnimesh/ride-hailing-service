@@ -16,7 +16,8 @@ public record RideHistoryResponse(
 		double pickupLatitude,
 		double pickupLongitude,
 		Double distanceKm,
-		BigDecimal finalFare
+		BigDecimal finalFare,
+		BigDecimal cancellationFee
 ) {
 
 	public static RideHistoryResponse from(Ride ride) {
@@ -30,7 +31,8 @@ public record RideHistoryResponse(
 				ride.getPickupLatitude(),
 				ride.getPickupLongitude(),
 				ride.getDistanceKm(),
-				ride.getFinalFare());
+				ride.getFinalFare(),
+				ride.getCancellationFee());
 	}
 
 }

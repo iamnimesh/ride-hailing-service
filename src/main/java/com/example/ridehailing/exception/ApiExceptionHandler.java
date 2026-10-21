@@ -29,6 +29,11 @@ public class ApiExceptionHandler {
 		return ResponseEntity.status(HttpStatus.CONFLICT).body(new ErrorResponse(exception.getMessage()));
 	}
 
+	@ExceptionHandler(RideAlreadyCancelledException.class)
+	public ResponseEntity<ErrorResponse> alreadyCancelled(RideAlreadyCancelledException exception) {
+		return ResponseEntity.status(HttpStatus.CONFLICT).body(new ErrorResponse(exception.getMessage()));
+	}
+
 	@ExceptionHandler(InvalidDistanceException.class)
 	public ResponseEntity<ErrorResponse> invalidDistance(InvalidDistanceException exception) {
 		return ResponseEntity.badRequest().body(new ErrorResponse(exception.getMessage()));

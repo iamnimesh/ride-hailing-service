@@ -1,6 +1,7 @@
 package com.example.ridehailing.entity;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -68,6 +69,12 @@ public class Ride {
 
 	@Column(nullable = false, precision = 4, scale = 2)
 	private BigDecimal surgeMultiplier;
+
+	@Column(nullable = false)
+	private Instant bookedAt;
+
+	@Column(precision = 12, scale = 2)
+	private BigDecimal cancellationFee;
 
 	protected Ride() {
 	}
@@ -144,6 +151,18 @@ public class Ride {
 
 	public BigDecimal getSurgeMultiplier() {
 		return surgeMultiplier;
+	}
+
+	public Instant getBookedAt() {
+		return bookedAt;
+	}
+
+	public BigDecimal getCancellationFee() {
+		return cancellationFee;
+	}
+
+	public void recordBookedAt(Instant bookedAt) {
+		this.bookedAt = bookedAt;
 	}
 
 	public void applySurge(BigDecimal surgeMultiplier) {

@@ -2,6 +2,8 @@ package com.example.ridehailing.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,7 +11,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.example.ridehailing.cancellation.CancellationFeePolicy;
 import com.example.ridehailing.dto.BookRideRequest;
+import com.example.ridehailing.dto.CancelRideResponse;
 import com.example.ridehailing.dto.EndRideRequest;
 import com.example.ridehailing.dto.EndRideResponse;
 import com.example.ridehailing.dto.RideBookingResponse;
@@ -24,6 +28,7 @@ import com.example.ridehailing.entity.User;
 import com.example.ridehailing.exception.InvalidDistanceException;
 import com.example.ridehailing.exception.NoEligibleDriverException;
 import com.example.ridehailing.exception.ResourceNotFoundException;
+import com.example.ridehailing.exception.RideAlreadyCancelledException;
 import com.example.ridehailing.exception.RideAlreadyCompletedException;
 import com.example.ridehailing.matching.DriverCandidate;
 import com.example.ridehailing.matching.DriverMatchingStrategy;
@@ -45,11 +50,13 @@ public class RideService {
 	private final CouponService couponService;
 	private final SurgeMultiplierProvider surgeMultiplierProvider;
 	private final DriverMatchingStrategy driverMatchingStrategy;
+	private final CancellationFeePolicy cancellationFeePolicy;
+	private final Clock clock;
 	private final double searchRadiusKm;
 
 	public RideService(UserRepository userRepository, DriverRepository driverRepository, RideRepository rideRepository,
 			PricingService pricingService, CouponService couponService, SurgeMultiplierProvider surgeMultiplierProvider,
-			DriverMatchingStrategy driverMatchingStrategy,
+			DriverMatchingStrategy driverMatchingStrategy, CancellationFeePolicy cancellationFeePolicy, Clock clock,
 			@Value("${ride.matching.radius-km:5}") double searchRadiusKm) {
 		this.userRepository = userRepository;
 		this.driverRepository = driverRepository;
@@ -58,6 +65,8 @@ public class RideService {
 		this.couponService = couponService;
 		this.surgeMultiplierProvider = surgeMultiplierProvider;
 		this.driverMatchingStrategy = driverMatchingStrategy;
+		this.cancellationFeePolicy = cancellationFeePolicy;
+		this.clock = clock;
 		this.searchRadiusKm = searchRadiusKm;
 	}
 
@@ -82,6 +91,7 @@ public class RideService {
 		if (coupon != null) {
 			ride.applyCoupon(coupon.getCode(), coupon.getDiscountPercentage());
 		}
+		ride.recordBookedAt(clock.instant());
 		return RideBookingResponse.from(rideRepository.save(ride));
 	}
 
@@ -90,17 +100,38 @@ public class RideService {
 		validateDistance(request.distanceKm());
 		Ride ride = rideRepository.findById(rideId)
 				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
-		if (ride.getStatus() != RideStatus.ONGOING) {
-			throw new RideAlreadyCompletedException("Ride already completed: " + rideId);
-		}
+		ensureOngoing(ride);
 
 		BigDecimal baseFare = pricingService.calculateFare(ride.getPricingCarType(),
 				BigDecimal.valueOf(request.distanceKm()));
 		BigDecimal surgedFare = baseFare.multiply(ride.getSurgeMultiplier()).setScale(2, RoundingMode.HALF_UP);
 		DiscountedFare discountedFare = applyDiscount(surgedFare, ride.getDiscountPercentage());
-		ride.complete(request.distanceKm(), discountedFare.finalFare());
-		ride.getDriver().markAvailable();
-		return EndRideResponse.from(ride, discountedFare.originalFare(), discountedFare.discountAmount());
+		Long driverId = ride.getDriver().getId();
+		if (rideRepository.completeIfOngoing(rideId, request.distanceKm(), discountedFare.finalFare()) == 0) {
+			throw conflictFor(rideRepository.findById(rideId)
+					.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId)));
+		}
+		releaseDriver(driverId);
+		Ride completed = rideRepository.findById(rideId)
+				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
+		return EndRideResponse.from(completed, discountedFare.originalFare(), discountedFare.discountAmount());
+	}
+
+	@Transactional
+	public CancelRideResponse cancel(Long rideId) {
+		Ride ride = rideRepository.findById(rideId)
+				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
+		ensureOngoing(ride);
+
+		Instant cancelledAt = clock.instant();
+		BigDecimal fee = cancellationFeePolicy.calculateFee(ride.getBookedAt(), cancelledAt);
+		Long driverId = ride.getDriver().getId();
+		if (rideRepository.cancelIfOngoing(rideId, fee) == 0) {
+			throw conflictFor(rideRepository.findById(rideId)
+					.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId)));
+		}
+		releaseDriver(driverId);
+		return new CancelRideResponse(rideId, RideStatus.CANCELLED, fee);
 	}
 
 	private DiscountedFare applyDiscount(BigDecimal originalFare, BigDecimal discountPercentage) {
@@ -134,6 +165,28 @@ public class RideService {
 		return rideRepository.findByDriver_IdOrderByIdDesc(driverId).stream()
 				.map(RideHistoryResponse::from)
 				.toList();
+	}
+
+	private void releaseDriver(Long driverId) {
+		Driver driver = driverRepository.findById(driverId)
+				.orElseThrow(() -> new ResourceNotFoundException("Driver not found: " + driverId));
+		driver.markAvailable();
+	}
+
+	private void ensureOngoing(Ride ride) {
+		if (ride.getStatus() == RideStatus.COMPLETED) {
+			throw new RideAlreadyCompletedException("Ride already completed: " + ride.getId());
+		}
+		if (ride.getStatus() == RideStatus.CANCELLED) {
+			throw new RideAlreadyCancelledException("Ride already cancelled: " + ride.getId());
+		}
+	}
+
+	private RuntimeException conflictFor(Ride ride) {
+		if (ride.getStatus() == RideStatus.CANCELLED) {
+			return new RideAlreadyCancelledException("Ride already cancelled: " + ride.getId());
+		}
+		return new RideAlreadyCompletedException("Ride already completed: " + ride.getId());
 	}
 
 	private void validateDistance(Double distanceKm) {
