@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.example.ridehailing.dto.BookRideRequest;
+import com.example.ridehailing.dto.CancelRideResponse;
 import com.example.ridehailing.dto.EndRideRequest;
 import com.example.ridehailing.dto.EndRideResponse;
 import com.example.ridehailing.dto.RideBookingResponse;
@@ -34,6 +35,11 @@ public class RideController {
 	@PostMapping("/{rideId}/end")
 	public EndRideResponse end(@PathVariable Long rideId, @Valid @RequestBody EndRideRequest request) {
 		return rideService.end(rideId, request);
+	}
+
+	@PostMapping("/{rideId}/cancel")
+	public CancelRideResponse cancelRide(@PathVariable Long rideId) {
+		return rideService.cancel(rideId);
 	}
 
 }

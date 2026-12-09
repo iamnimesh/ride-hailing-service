@@ -1,0 +1,1026 @@
+{
+	"info": {
+		"name": "Ride Hailing — Pluggable Driver Matching Demo",
+		"description": "Sequential Postman demo for pluggable driver matching (DriverMatchingStrategy).\n\nHow it plugs in:\n- NearestDriverMatchingStrategy and HighestRatedDriverMatchingStrategy are chosen at startup.\n- DriverMatchingConfiguration reads ride.matching.strategy (nearest | highest-rated) and exposes one @Bean.\n- RideService calls driverMatchingStrategy.rank(...) — no if/else in the service.\n\nIMPORTANT — strategy is not switchable via API:\n- Folder **2** needs the app running with nearest (default in application.properties).\n- Folder **3** needs a restart with highest-rated:\n  .\\mvnw.cmd spring-boot:run \"-Dspring-boot.run.arguments=--ride.matching.strategy=highest-rated\"\n  (or set ride.matching.strategy=highest-rated in application.properties and restart.)\n\nBefore any full run: restart the app once to clear H2 and surge state.\nUse unique phones in this collection (94001…); a second run without restart may return 400 on duplicate phones.\n\nRun folder 1, then 2, then restart and run folder 3. Scenarios use separate map areas so folder 3 steps do not interfere with each other.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{ "key": "baseUrl", "value": "http://localhost:8080" },
+		{ "key": "nearestUser1Id", "value": "" },
+		{ "key": "nearestUser2Id", "value": "" },
+		{ "key": "nearestUser3Id", "value": "" },
+		{ "key": "nearLowDriverId", "value": "" },
+		{ "key": "farHighDriverId", "value": "" },
+		{ "key": "outsideDriverId", "value": "" },
+		{ "key": "fallbackNearDriverId", "value": "" },
+		{ "key": "fallbackFarDriverId", "value": "" },
+		{ "key": "ratedUserId", "value": "" },
+		{ "key": "ratedNearDriverId", "value": "" },
+		{ "key": "ratedFarDriverId", "value": "" },
+		{ "key": "tieUserId", "value": "" },
+		{ "key": "tieNearDriverId", "value": "" },
+		{ "key": "tieFarDriverId", "value": "" },
+		{ "key": "radiusUserId", "value": "" },
+		{ "key": "radiusInsideDriverId", "value": "" },
+		{ "key": "radiusOutsideDriverId", "value": "" },
+		{ "key": "typeUserId", "value": "" },
+		{ "key": "typeHatchDriverId", "value": "" },
+		{ "key": "typeSedanDriverId", "value": "" },
+		{ "key": "nextBestUser1Id", "value": "" },
+		{ "key": "nextBestUser2Id", "value": "" },
+		{ "key": "bestRatedDriverId", "value": "" },
+		{ "key": "nextRatedDriverId", "value": "" }
+	],
+	"item": [
+		{
+			"name": "1. Prerequisite",
+			"item": [
+				{
+					"name": "1.1 Health (app running)",
+					"request": {
+						"method": "GET",
+						"url": "{{baseUrl}}/health"
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"200 UP\", function () {",
+									"  pm.response.to.have.status(200);",
+									"  pm.expect(pm.response.json().status).to.eql(\"UP\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
+		},
+		{
+			"name": "2. NEAREST strategy (ride.matching.strategy=nearest)",
+			"description": "Mirrors NearestDriverMatchingBookingTest. Nearer driver wins even with lower rating. Outside 5 km radius is ignored.",
+			"item": [
+				{
+					"name": "2.1 Register user (nearest vs rating)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"NearUser\",\n  \"phone\": \"9400100001\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"pm.test(\"201\", function () { pm.response.to.have.status(201); });",
+									"remember(\"nearestUser1Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.2 Driver near pickup, rating 3.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"description": "~1.1 km from pickup -70, 70 (inside 5 km).",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"NearLow\",\n  \"phone\": \"9400100101\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": -70.01,\n  \"longitude\": 70.0,\n  \"rating\": 3.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"pm.test(\"201 rating 3\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  pm.expect(pm.response.json().rating).to.eql(3);",
+									"});",
+									"remember(\"nearLowDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.3 Driver farther, rating 5.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"description": "~3.3 km from pickup (inside 5 km) but farther than 2.2.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"FarHigh\",\n  \"phone\": \"9400100102\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": -70.03,\n  \"longitude\": 70.0,\n  \"rating\": 5.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"pm.test(\"201\", function () { pm.response.to.have.status(201); });",
+									"remember(\"farHighDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.4 Driver outside 5 km radius",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Outside\",\n  \"phone\": \"9400100103\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": -70.05,\n  \"longitude\": 70.0,\n  \"rating\": 5.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"pm.test(\"201\", function () { pm.response.to.have.status(201); });",
+									"remember(\"outsideDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.5 Book — expect NEARER driver (not higher rating)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nearestUser1Id}},\n  \"pickupLatitude\": -70.0,\n  \"pickupLongitude\": 70.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 nearest strategy ignores rating\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  const nearId = Number(pm.collectionVariables.get(\"nearLowDriverId\"));",
+									"  const farId = Number(pm.collectionVariables.get(\"farHighDriverId\"));",
+									"  pm.expect(pm.response.json().driverId).to.eql(nearId);",
+									"  pm.expect(pm.response.json().driverId).to.not.eql(farId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.6 Verify near busy, far & outside still free",
+					"request": {
+						"method": "GET",
+						"url": "{{baseUrl}}/drivers/{{nearLowDriverId}}"
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"near driver unavailable\", function () {",
+									"  pm.response.to.have.status(200);",
+									"  pm.expect(pm.response.json().available).to.eql(false);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.7 Verify farther driver still available",
+					"request": {
+						"method": "GET",
+						"url": "{{baseUrl}}/drivers/{{farHighDriverId}}"
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"far driver still available\", function () {",
+									"  pm.expect(pm.response.json().available).to.eql(true);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.8 Verify outside-radius driver still available",
+					"request": {
+						"method": "GET",
+						"url": "{{baseUrl}}/drivers/{{outsideDriverId}}"
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"outside radius never considered\", function () {",
+									"  pm.expect(pm.response.json().available).to.eql(true);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.9 Register users (fallback area -76)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"FirstUser\",\n  \"phone\": \"9400100005\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"pm.test(\"201\", function () { pm.response.to.have.status(201); });",
+									"remember(\"nearestUser2Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.10 Register second user (fallback)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"SecondUser\",\n  \"phone\": \"9400100006\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"nearestUser3Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.11 Fallback — preferred nearer driver",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Preferred\",\n  \"phone\": \"9400100105\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": -76.0,\n  \"longitude\": 70.0,\n  \"rating\": 4.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"fallbackNearDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.12 Fallback — next nearest driver",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Fallback\",\n  \"phone\": \"9400100106\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": -76.02,\n  \"longitude\": 70.0,\n  \"rating\": 5.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"fallbackFarDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.13 Book user1 — claims nearer driver",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nearestUser2Id}},\n  \"pickupLatitude\": -76.0,\n  \"pickupLongitude\": 70.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 preferred nearer\", function () {",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"fallbackNearDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.14 Book user2 — next in rank (farther)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nearestUser3Id}},\n  \"pickupLatitude\": -76.0,\n  \"pickupLongitude\": 70.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 fallback farther driver\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"fallbackFarDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.15 Register user (empty area)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"EmptyUser\",\n  \"phone\": \"9400100002\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"nearestUser1Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "2.16 Book with no driver in radius — 409",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"description": "Pickup -72, 70 has no drivers within 5 km.",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nearestUser1Id}},\n  \"pickupLatitude\": -72.0,\n  \"pickupLongitude\": 70.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"409 no eligible driver\", function () {",
+									"  pm.response.to.have.status(409);",
+									"  pm.expect(pm.response.json().message).to.eql(\"No eligible driver found\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
+		},
+		{
+			"name": "3. HIGHEST-RATED strategy (restart app first)",
+			"description": "Stop the app. Start with ride.matching.strategy=highest-rated. Restart clears DB (required). Mirrors HighestRatedDriverMatchingBookingTest.",
+			"item": [
+				{
+					"name": "3.1 Register user (rating wins over distance)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"RatedUser\",\n  \"phone\": \"9400200001\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"ratedUserId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.2 Nearer driver rating 3.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"NearLow\",\n  \"phone\": \"9400200101\",\n  \"carType\": \"SEDAN\",\n  \"latitude\": 0.01,\n  \"longitude\": 0.0,\n  \"rating\": 3.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"ratedNearDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.3 Farther driver rating 4.5",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"FarHigh\",\n  \"phone\": \"9400200102\",\n  \"carType\": \"SEDAN\",\n  \"latitude\": 0.03,\n  \"longitude\": 0.0,\n  \"rating\": 4.5\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"ratedFarDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.4 Book — expect HIGHER RATED (farther) driver",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{ratedUserId}},\n  \"pickupLatitude\": 0.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"SEDAN\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 highest-rated beats nearer low rating\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"ratedFarDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.5 Nearer driver still available",
+					"request": {
+						"method": "GET",
+						"url": "{{baseUrl}}/drivers/{{ratedNearDriverId}}"
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"near skipped\", function () {",
+									"  pm.expect(pm.response.json().available).to.eql(true);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.6 Tie-break — register user (area 10)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"TieUser\",\n  \"phone\": \"9400200002\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"tieUserId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.7 Tie — nearer driver rating 4.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"NearTie\",\n  \"phone\": \"9400200103\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": 10.01,\n  \"longitude\": 0.0,\n  \"rating\": 4.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"tieNearDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.8 Tie — farther driver same rating 4.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"FarTie\",\n  \"phone\": \"9400200104\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": 10.03,\n  \"longitude\": 0.0,\n  \"rating\": 4.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"tieFarDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.9 Book tie — nearer wins when ratings equal",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{tieUserId}},\n  \"pickupLatitude\": 10.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 tie → nearest distance\", function () {",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"tieNearDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.10 Radius — register user (area 30)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"RadiusUser\",\n  \"phone\": \"9400200004\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"radiusUserId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.11 Inside radius rating 3.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Inside\",\n  \"phone\": \"9400200107\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": 30.04,\n  \"longitude\": 0.0,\n  \"rating\": 3.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"radiusInsideDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.12 Outside radius rating 5.0 (ignored)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Outside\",\n  \"phone\": \"9400200108\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": 30.05,\n  \"longitude\": 0.0,\n  \"rating\": 5.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"radiusOutsideDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.13 Book — inside driver despite lower rating",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{radiusUserId}},\n  \"pickupLatitude\": 30.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 ignores 5-star outside radius\", function () {",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"radiusInsideDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.14 Car type — register user (area 60)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"TypeUser\",\n  \"phone\": \"9400200008\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"typeUserId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.15 Hatchback rating 3.0",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Hatch\",\n  \"phone\": \"9400200111\",\n  \"carType\": \"HATCHBACK\",\n  \"latitude\": 60.02,\n  \"longitude\": 0.0,\n  \"rating\": 3.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"typeHatchDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.16 Sedan rating 5.0 (not used for HATCHBACK request)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Sedan\",\n  \"phone\": \"9400200112\",\n  \"carType\": \"SEDAN\",\n  \"latitude\": 60.0,\n  \"longitude\": 0.0,\n  \"rating\": 5.0\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"typeSedanDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.17 Book HATCHBACK — hatchback wins over higher-rated sedan",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{typeUserId}},\n  \"pickupLatitude\": 60.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"HATCHBACK\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 car type before cross-type rating\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"typeHatchDriverId\")));",
+									"  pm.expect(pm.response.json().assignedCarType).to.eql(\"HATCHBACK\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.18 Next-best — register users (area 50)",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"BestUser\",\n  \"phone\": \"9400200006\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"nextBestUser1Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.19 Next-best — second user",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/users",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"NextUser\",\n  \"phone\": \"9400200007\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"nextBestUser2Id\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.20 Best rated driver 4.5",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Best\",\n  \"phone\": \"9400200109\",\n  \"carType\": \"SEDAN\",\n  \"latitude\": 50.02,\n  \"longitude\": 0.0,\n  \"rating\": 4.5\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"bestRatedDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.21 Lower rated driver 3.5",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/drivers",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"Next\",\n  \"phone\": \"9400200110\",\n  \"carType\": \"SEDAN\",\n  \"latitude\": 50.0,\n  \"longitude\": 0.0,\n  \"rating\": 3.5\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"function remember(k, v) { pm.collectionVariables.set(k, String(v)); try { pm.environment.set(k, String(v)); } catch (e) {} }",
+									"remember(\"nextRatedDriverId\", pm.response.json().id);"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.22 Book user1 — best rated",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nextBestUser1Id}},\n  \"pickupLatitude\": 50.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"SEDAN\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 best rated first\", function () {",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"bestRatedDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				},
+				{
+					"name": "3.23 Book user2 — next highest rated",
+					"request": {
+						"method": "POST",
+						"header": [{ "key": "Content-Type", "value": "application/json" }],
+						"url": "{{baseUrl}}/rides/book",
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"userId\": {{nextBestUser2Id}},\n  \"pickupLatitude\": 50.0,\n  \"pickupLongitude\": 0.0,\n  \"carType\": \"SEDAN\"\n}"
+						}
+					},
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"201 second booking gets next in rank\", function () {",
+									"  pm.response.to.have.status(201);",
+									"  pm.expect(pm.response.json().driverId).to.eql(Number(pm.collectionVariables.get(\"nextRatedDriverId\")));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					]
+				}
+			]
+		}
+	]
+}

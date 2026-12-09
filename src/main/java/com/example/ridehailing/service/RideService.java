@@ -2,6 +2,8 @@ package com.example.ridehailing.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,7 +11,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.example.ridehailing.cancellation.CancellationFeePolicy;
 import com.example.ridehailing.dto.BookRideRequest;
+import com.example.ridehailing.dto.CancelRideResponse;
 import com.example.ridehailing.dto.EndRideRequest;
 import com.example.ridehailing.dto.EndRideResponse;
 import com.example.ridehailing.dto.RideBookingResponse;
@@ -24,7 +28,10 @@ import com.example.ridehailing.entity.User;
 import com.example.ridehailing.exception.InvalidDistanceException;
 import com.example.ridehailing.exception.NoEligibleDriverException;
 import com.example.ridehailing.exception.ResourceNotFoundException;
+import com.example.ridehailing.exception.RideAlreadyCancelledException;
 import com.example.ridehailing.exception.RideAlreadyCompletedException;
+import com.example.ridehailing.matching.DriverCandidate;
+import com.example.ridehailing.matching.DriverMatchingStrategy;
 import com.example.ridehailing.pricing.SurgeMultiplierProvider;
 import com.example.ridehailing.pricing.SurgeSnapshot;
 import com.example.ridehailing.repository.DriverRepository;
@@ -42,10 +49,14 @@ public class RideService {
 	private final PricingService pricingService;
 	private final CouponService couponService;
 	private final SurgeMultiplierProvider surgeMultiplierProvider;
+	private final DriverMatchingStrategy driverMatchingStrategy;
+	private final CancellationFeePolicy cancellationFeePolicy;
+	private final Clock clock;
 	private final double searchRadiusKm;
 
 	public RideService(UserRepository userRepository, DriverRepository driverRepository, RideRepository rideRepository,
 			PricingService pricingService, CouponService couponService, SurgeMultiplierProvider surgeMultiplierProvider,
+			DriverMatchingStrategy driverMatchingStrategy, CancellationFeePolicy cancellationFeePolicy, Clock clock,
 			@Value("${ride.matching.radius-km:5}") double searchRadiusKm) {
 		this.userRepository = userRepository;
 		this.driverRepository = driverRepository;
@@ -53,6 +64,9 @@ public class RideService {
 		this.pricingService = pricingService;
 		this.couponService = couponService;
 		this.surgeMultiplierProvider = surgeMultiplierProvider;
+		this.driverMatchingStrategy = driverMatchingStrategy;
+		this.cancellationFeePolicy = cancellationFeePolicy;
+		this.clock = clock;
 		this.searchRadiusKm = searchRadiusKm;
 	}
 
@@ -62,7 +76,7 @@ public class RideService {
 		User user = userRepository.findById(request.userId())
 				.orElseThrow(() -> new ResourceNotFoundException("User not found: " + request.userId()));
 
-		List<NearbyDriver> nearby = findNearby(request.pickupLatitude(), request.pickupLongitude());
+		List<DriverCandidate> nearby = findNearby(request.pickupLatitude(), request.pickupLongitude());
 		SurgeSnapshot surge = surgeMultiplierProvider.quote(request.pickupLatitude(), request.pickupLongitude(),
 				nearby.size());
 		Driver driver = claimDriver(nearby, request.carType());
@@ -77,6 +91,7 @@ public class RideService {
 		if (coupon != null) {
 			ride.applyCoupon(coupon.getCode(), coupon.getDiscountPercentage());
 		}
+		ride.recordBookedAt(clock.instant());
 		return RideBookingResponse.from(rideRepository.save(ride));
 	}
 
@@ -85,17 +100,38 @@ public class RideService {
 		validateDistance(request.distanceKm());
 		Ride ride = rideRepository.findById(rideId)
 				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
-		if (ride.getStatus() != RideStatus.ONGOING) {
-			throw new RideAlreadyCompletedException("Ride already completed: " + rideId);
-		}
+		ensureOngoing(ride);
 
 		BigDecimal baseFare = pricingService.calculateFare(ride.getPricingCarType(),
 				BigDecimal.valueOf(request.distanceKm()));
 		BigDecimal surgedFare = baseFare.multiply(ride.getSurgeMultiplier()).setScale(2, RoundingMode.HALF_UP);
 		DiscountedFare discountedFare = applyDiscount(surgedFare, ride.getDiscountPercentage());
-		ride.complete(request.distanceKm(), discountedFare.finalFare());
-		ride.getDriver().markAvailable();
-		return EndRideResponse.from(ride, discountedFare.originalFare(), discountedFare.discountAmount());
+		Long driverId = ride.getDriver().getId();
+		if (rideRepository.completeIfOngoing(rideId, request.distanceKm(), discountedFare.finalFare()) == 0) {
+			throw conflictFor(rideRepository.findById(rideId)
+					.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId)));
+		}
+		releaseDriver(driverId);
+		Ride completed = rideRepository.findById(rideId)
+				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
+		return EndRideResponse.from(completed, discountedFare.originalFare(), discountedFare.discountAmount());
+	}
+
+	@Transactional
+	public CancelRideResponse cancel(Long rideId) {
+		Ride ride = rideRepository.findById(rideId)
+				.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId));
+		ensureOngoing(ride);
+
+		Instant cancelledAt = clock.instant();
+		BigDecimal fee = cancellationFeePolicy.calculateFee(ride.getBookedAt(), cancelledAt);
+		Long driverId = ride.getDriver().getId();
+		if (rideRepository.cancelIfOngoing(rideId, fee) == 0) {
+			throw conflictFor(rideRepository.findById(rideId)
+					.orElseThrow(() -> new ResourceNotFoundException("Ride not found: " + rideId)));
+		}
+		releaseDriver(driverId);
+		return new CancelRideResponse(rideId, RideStatus.CANCELLED, fee);
 	}
 
 	private DiscountedFare applyDiscount(BigDecimal originalFare, BigDecimal discountPercentage) {
@@ -131,20 +167,42 @@ public class RideService {
 				.toList();
 	}
 
+	private void releaseDriver(Long driverId) {
+		Driver driver = driverRepository.findById(driverId)
+				.orElseThrow(() -> new ResourceNotFoundException("Driver not found: " + driverId));
+		driver.markAvailable();
+	}
+
+	private void ensureOngoing(Ride ride) {
+		if (ride.getStatus() == RideStatus.COMPLETED) {
+			throw new RideAlreadyCompletedException("Ride already completed: " + ride.getId());
+		}
+		if (ride.getStatus() == RideStatus.CANCELLED) {
+			throw new RideAlreadyCancelledException("Ride already cancelled: " + ride.getId());
+		}
+	}
+
+	private RuntimeException conflictFor(Ride ride) {
+		if (ride.getStatus() == RideStatus.CANCELLED) {
+			return new RideAlreadyCancelledException("Ride already cancelled: " + ride.getId());
+		}
+		return new RideAlreadyCompletedException("Ride already completed: " + ride.getId());
+	}
+
 	private void validateDistance(Double distanceKm) {
 		if (distanceKm == null || !Double.isFinite(distanceKm) || distanceKm < 0) {
 			throw new InvalidDistanceException("Distance must be a non-negative finite number");
 		}
 	}
 
-	private Driver claimDriver(List<NearbyDriver> nearby, CarType requestedCarType) {
-		List<NearbyDriver> candidates = new ArrayList<>();
-		candidates.addAll(ofType(nearby, requestedCarType));
+	private Driver claimDriver(List<DriverCandidate> nearby, CarType requestedCarType) {
+		List<DriverCandidate> candidates = new ArrayList<>();
+		candidates.addAll(rankByType(nearby, requestedCarType));
 		if (requestedCarType == CarType.HATCHBACK) {
-			candidates.addAll(ofType(nearby, CarType.SEDAN));
+			candidates.addAll(rankByType(nearby, CarType.SEDAN));
 		}
 
-		for (NearbyDriver candidate : candidates) {
+		for (DriverCandidate candidate : candidates) {
 			Long driverId = candidate.driver().getId();
 			if (driverRepository.claimIfAvailable(driverId) == 1) {
 				return driverRepository.findById(driverId)
@@ -154,8 +212,8 @@ public class RideService {
 		throw new NoEligibleDriverException("No eligible driver found");
 	}
 
-	private List<NearbyDriver> findNearby(double pickupLatitude, double pickupLongitude) {
-		List<NearbyDriver> nearby = new ArrayList<>();
+	private List<DriverCandidate> findNearby(double pickupLatitude, double pickupLongitude) {
+		List<DriverCandidate> nearby = new ArrayList<>();
 		for (Driver driver : driverRepository.findByAvailableTrue()) {
 			Cab cab = driver.getCab();
 			if (cab == null) {
@@ -164,30 +222,20 @@ public class RideService {
 			double distanceKm = DistanceCalculator.haversineKm(pickupLatitude, pickupLongitude, cab.getLatitude(),
 					cab.getLongitude());
 			if (distanceKm <= searchRadiusKm) {
-				nearby.add(new NearbyDriver(driver, distanceKm));
+				nearby.add(new DriverCandidate(driver, distanceKm));
 			}
 		}
 		return nearby;
 	}
 
-	private List<NearbyDriver> ofType(List<NearbyDriver> nearby, CarType carType) {
-		List<NearbyDriver> matches = new ArrayList<>();
-		for (NearbyDriver candidate : nearby) {
+	private List<DriverCandidate> rankByType(List<DriverCandidate> nearby, CarType carType) {
+		List<DriverCandidate> matches = new ArrayList<>();
+		for (DriverCandidate candidate : nearby) {
 			if (candidate.driver().getCab().getCarType() == carType) {
 				matches.add(candidate);
 			}
 		}
-		matches.sort((left, right) -> {
-			int byDistance = Double.compare(left.distanceKm(), right.distanceKm());
-			if (byDistance != 0) {
-				return byDistance;
-			}
-			return Long.compare(left.driver().getId(), right.driver().getId());
-		});
-		return matches;
-	}
-
-	private record NearbyDriver(Driver driver, double distanceKm) {
+		return driverMatchingStrategy.rank(matches);
 	}
 
 	private record DiscountedFare(BigDecimal originalFare, BigDecimal discountAmount, BigDecimal finalFare) {
